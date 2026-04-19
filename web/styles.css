@@ -364,33 +364,37 @@ body.stage-focus-mode .floating-meta { bottom: 64px; }
 #videoStage:-webkit-full-screen .empty-state { position: absolute; inset: 0; }
 
 /* CSS fullscreen fallback */
-body.stage-focus-mode { overflow: hidden; }
-body.stage-focus-mode .app-shell { visibility: hidden; }
+body.stage-focus-mode {
+  overflow: hidden;
+}
 
-body.stage-focus-mode #videoStage {
-  visibility: visible;
+/* videoStage is moved to <body> by JS — these styles apply to it there */
+body.stage-focus-mode > #videoStage {
   position: fixed;
-  top: 0; left: 0;
-  width: 100vw; height: 100vh;
-  z-index: 9999;
+  top: 0;
+  left: 0;
+  width: 100vw;
+  height: 100vh;
+  z-index: 99999;
   background: #000;
   display: flex;
   align-items: center;
   justify-content: center;
   border-radius: 0;
   overflow: hidden;
-  min-height: 0;
 }
 
-body.stage-focus-mode #videoStage * { visibility: visible; }
+/* Hide everything else in the body when in focus mode */
+body.stage-focus-mode > *:not(#videoStage):not(#toastHost):not(#gestureCursor) {
+  visibility: hidden;
+}
 
 body.stage-focus-mode #mediaPlayer {
   position: absolute;
-  top: 50%;
-  left: 50%;
-  transform: translate(-50%, -50%);
-  width: 100vw;
-  height: 100vh;
+  top: 0;
+  left: 0;
+  width: 100%;
+  height: 100%;
   min-height: 0;
   object-fit: contain;
   background: #000;
@@ -400,7 +404,8 @@ body.stage-focus-mode #mediaPlayer {
 body.stage-focus-mode .youtube-player-wrap {
   position: absolute;
   top: 0; left: 0;
-  width: 100vw; height: 100vh;
+  width: 100%;
+  height: 100%;
   min-height: 0;
 }
 

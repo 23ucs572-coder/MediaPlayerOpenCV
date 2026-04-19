@@ -110,12 +110,30 @@ function setGestureDisplay(name, commandLabel = "None") {
   elements.detectedCommand.textContent = commandLabel;
 }
 
+// Reference to the drop-zone so we can put videoStage back on exit
+let _videoStageOriginalParent = null;
+
 function setStageFocusMode(enabled) {
   state.stageFocusMode = enabled;
   document.body.classList.toggle("stage-focus-mode", enabled);
   // Lock/unlock scroll on both html and body so no scrollable area exists in fullscreen
   document.documentElement.style.overflow = enabled ? "hidden" : "";
   document.body.style.overflow = enabled ? "hidden" : "";
+
+  const videoStage = elements.videoStage;
+
+  if (enabled) {
+    // Move videoStage out of its clipping ancestors (drop-zone → player-col → glass)
+    // directly onto <body> so position:fixed works from the true viewport
+    _videoStageOriginalParent = videoStage.parentElement;
+    document.body.appendChild(videoStage);
+  } else {
+    // Put it back where it was
+    if (_videoStageOriginalParent && videoStage.parentElement === document.body) {
+      _videoStageOriginalParent.appendChild(videoStage);
+    }
+    _videoStageOriginalParent = null;
+  }
 }
 
 function requireMedia() {
@@ -446,21 +464,12 @@ function toggleFullscreenForActivePlayer() {
     return;
   }
 
-  // ENTER
-  const target = elements.videoStage;
-  const requestFS = target.requestFullscreen
-    || target.webkitRequestFullscreen
-    || target.mozRequestFullScreen
-    || target.msRequestFullscreen;
-
-  if (requestFS) {
-    const promise = requestFS.call(target);
-    if (promise && typeof promise.catch === "function") {
-      promise.catch(() => setStageFocusMode(true));
-    }
-  } else {
-    setStageFocusMode(true);
-  }
+  // ENTER — always use CSS fullscreen fallback so it works consistently
+  // regardless of whether we have a user-gesture token (button click vs gesture).
+  // Native requestFullscreen requires a synchronous user gesture and silently
+  // fails when called from an async MediaPipe callback, producing the
+  // "half-page" result. The CSS fallback is reliable in all cases.
+  setStageFocusMode(true);
   setLastAction("Fullscreen toggled");
 }
 
@@ -597,20 +606,9 @@ async function handleCommand(command, source = "button") {
       setActiveVolume(getActiveVolume() - 0.1);
       break;
     case "fullscreen":
-    case "toggleFullscreen": {
-      // Dispatch a real MouseEvent on the fullscreen button — same mechanism
-      // as the virtual cursor click, which works reliably in this browser context
-      const fsBtn = document.querySelector("[data-action='fullscreen']");
-      if (fsBtn) {
-        const r = fsBtn.getBoundingClientRect();
-        fsBtn.dispatchEvent(new MouseEvent("click", {
-          bubbles: true, cancelable: true, view: window,
-          clientX: r.left + r.width / 2,
-          clientY: r.top + r.height / 2,
-        }));
-      }
+    case "toggleFullscreen":
+      toggleFullscreenForActivePlayer();
       break;
-    }
   }
 
   updatePlayerMeta();
@@ -912,26 +910,26 @@ const _cursor = {
   renderedY: window.innerHeight / 2,
   smoothRawX: 0.5,
   smoothRawY: 0.5,
-  bufX: Array(6).fill(0.5),
-  bufY: Array(6).fill(0.5),
+  bufX: Array(4).fill(0.5),
+  bufY: Array(4).fill(0.5),
   bufIdx: 0,
   lastMoveAt: 0,
 };
 
 const FS_EXIT_HIDE_MS = 3000; // hide exit button after 3s of no movement
 
-// Rendered cursor chases target — lower = smoother/slower
-const CURSOR_LERP = 0.25;
-// Raw landmark EMA smoothing — lower = smoother/slower
-const RAW_SMOOTH = 0.4;
-// Buffer size for rolling average
-const BUF_SIZE = 6;
+// Rendered cursor chases target — higher = more responsive, lower = smoother
+const CURSOR_LERP = 0.35;
+// Raw landmark EMA smoothing — higher = more responsive, lower = smoother
+const RAW_SMOOTH = 0.55;
+// Buffer size for rolling average (smaller = more responsive)
+const BUF_SIZE = 4;
 
-// Map hand position from a central zone to full screen
-// Wider zone = less sensitive, less edge jitter
-const ZONE_MIN_X = 0.15;
-const ZONE_MAX_X = 0.85;
-const ZONE_MIN_Y = 0.10;
+// Map hand position from a central zone to full screen.
+// Narrower zone = more sensitive (easier to reach edges).
+const ZONE_MIN_X = 0.20;
+const ZONE_MAX_X = 0.80;
+const ZONE_MIN_Y = 0.15;
 const ZONE_MAX_Y = 0.85;
 
 function _mapToScreen(raw, zMin, zMax) {
@@ -960,14 +958,11 @@ function _cursorRafLoop() {
   requestAnimationFrame(_cursorRafLoop);
 }
 
-// Last known smoothed hand position — used for delta movement
+// Last known smoothed hand position — used only for warmup tracking
 const _handPrev = { x: null, y: null, warmup: 0 };
 
-// How many frames to skip after hand enters before applying delta (buffer warmup)
-const CURSOR_WARMUP_FRAMES = 8;
-
-// Sensitivity multiplier: how many pixels the cursor moves per unit of hand movement
-const CURSOR_SENSITIVITY = 2.5;
+// How many frames to skip after hand enters before applying position (buffer warmup)
+const CURSOR_WARMUP_FRAMES = 4;
 
 function updateGestureCursor(landmarks, handedness) {
   const index    = isFingerExtended(landmarks, 8, 6);
@@ -980,7 +975,8 @@ function updateGestureCursor(landmarks, handedness) {
   const rawX = 1 - landmarks[8].x;
   const rawY = landmarks[8].y;
 
-  // On first frame after hand enters, reset all smoothing buffers to current position
+  // On first frame after hand enters, seed all smoothing buffers to current position
+  // to prevent the cursor jumping from its last position
   if (_handPrev.x === null) {
     _cursor.smoothRawX = rawX;
     _cursor.smoothRawY = rawY;
@@ -989,32 +985,30 @@ function updateGestureCursor(landmarks, handedness) {
     _handPrev.warmup = 0;
   }
 
-  // Step 1: EMA smoothing
+  // Step 1: EMA smoothing on raw landmark
   _cursor.smoothRawX += (rawX - _cursor.smoothRawX) * RAW_SMOOTH;
   _cursor.smoothRawY += (rawY - _cursor.smoothRawY) * RAW_SMOOTH;
 
-  // Step 2: rolling average
+  // Step 2: rolling average over smoothed values
   _cursor.bufX[_cursor.bufIdx] = _cursor.smoothRawX;
   _cursor.bufY[_cursor.bufIdx] = _cursor.smoothRawY;
   _cursor.bufIdx = (_cursor.bufIdx + 1) % BUF_SIZE;
   const avgX = _cursor.bufX.reduce((a, b) => a + b, 0) / BUF_SIZE;
   const avgY = _cursor.bufY.reduce((a, b) => a + b, 0) / BUF_SIZE;
 
-  // Step 3: delta movement — only move cursor when in pointer or click pose
+  // Step 3: direct absolute mapping — map hand zone to full screen
+  // This makes the cursor follow the hand position directly, not via delta
   const isMovingPose = (index && !middle && !ring && !pinky && !thumbOut) ||
                        (index && middle && !ring && !pinky && !thumbOut);
 
   if (isMovingPose) {
     _handPrev.warmup++;
-    if (_handPrev.x !== null && _handPrev.warmup > CURSOR_WARMUP_FRAMES) {
-      const dx = (avgX - _handPrev.x) * window.innerWidth  * CURSOR_SENSITIVITY;
-      const dy = (avgY - _handPrev.y) * window.innerHeight * CURSOR_SENSITIVITY;
-
-      if (Math.abs(dx) > 0.3 || Math.abs(dy) > 0.3) {
-        _cursor.targetX = Math.max(0, Math.min(window.innerWidth,  _cursor.targetX + dx));
-        _cursor.targetY = Math.max(0, Math.min(window.innerHeight, _cursor.targetY + dy));
-        _cursor.lastMoveAt = performance.now();
-      }
+    if (_handPrev.warmup > CURSOR_WARMUP_FRAMES) {
+      const screenX = _mapToScreen(avgX, ZONE_MIN_X, ZONE_MAX_X) * window.innerWidth;
+      const screenY = _mapToScreen(avgY, ZONE_MIN_Y, ZONE_MAX_Y) * window.innerHeight;
+      _cursor.targetX = screenX;
+      _cursor.targetY = screenY;
+      _cursor.lastMoveAt = performance.now();
     }
     _handPrev.x = avgX;
     _handPrev.y = avgY;
